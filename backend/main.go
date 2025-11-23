@@ -6,9 +6,13 @@ import (
 	"fmt"
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+	"github.com/MicahParks/keyfunc/v3"
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/pkg/errors"
 	"github.com/shopspring/decimal"
 	"log"
 	"net/http"
+	"strings"
 )
 
 var clickHConnect = connect()
@@ -69,6 +73,10 @@ func getReports(conn driver.Conn) ([]Report, error) {
 }
 
 func handler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Add("Access-Control-Allow-Origin", "*")
+	w.Header().Add("Access-Control-Allow-Methods", "DELETE, POST, GET, OPTIONS")
+	w.Header().Add("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With")
+	//w.WriteHeader(http.StatusOK)
 	reports, err := getReports(clickHConnect)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -80,7 +88,15 @@ func handler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	w.WriteHeader(http.StatusOK)
+
+	auth := r.Header.Get("Authorization")
+	if auth == "" || !strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+		http.Error(w, "ddd", http.StatusInternalServerError)
+		return
+	}
+
+	token := strings.TrimPrefix(auth, "Bearer ")
+	fmt.Println(VerifyJWTAndRequireRole(token, ""))
 
 	fmt.Println("Handling request for reports")
 }
@@ -89,4 +105,37 @@ func main() {
 	http.HandleFunc("/reports", handler)
 
 	log.Fatal(http.ListenAndServe(":8000", nil))
+}
+
+func VerifyJWTAndRequireRole(tokenStr string, requiredRole string) (jwt.MapClaims, error) {
+	realmURLRes := fmt.Sprintf("%s/realms/%s", "http://keycloak:8080", "reports-realm")
+	jwksURL := fmt.Sprintf("%s/protocol/openid-connect/certs", realmURLRes)
+
+	jwks, err := keyfunc.NewDefault([]string{jwksURL})
+	if err != nil {
+		log.Fatalf("Failed to create JWK Set from resource at the given URL.\nError: %s", err)
+	}
+
+	token, err := jwt.Parse(tokenStr, jwks.Keyfunc)
+	if err != nil {
+		return nil, err
+	}
+
+	claims, ok := token.Claims.(jwt.MapClaims)
+	if !ok {
+		return nil, errors.New("Invalid token")
+	}
+
+	// Check roles in realm_access
+	if realmAccess, ok := claims["realm_access"].(map[string]interface{}); ok {
+		if roles, ok := realmAccess["roles"].([]interface{}); ok {
+			for _, r := range roles {
+				if r.(string) == requiredRole {
+					return claims, nil
+				}
+			}
+		}
+	}
+
+	return nil, nil
 }
