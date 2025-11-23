@@ -67,6 +67,18 @@ services:
       CLICKHOUSE_DB: analytic
       CLICKHOUSE_USER: analytic_user
       CLICKHOUSE_PASSWORD: analytic_password
+  backend:
+    container_name:  backend
+    networks:
+      - crm
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    depends_on:
+      - keycloak
+      - reports-db
+    ports:
+      - "8000:8000"
 
 volumes:
   crm_db_data:
