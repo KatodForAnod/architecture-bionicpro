@@ -11,6 +11,8 @@ services:
       - ./postgres-keycloak-data:/var/lib/postgresql/data
     ports:
       - "5433:5432"
+    networks:
+      - crm
   keycloak:
     image: quay.io/keycloak/keycloak:21.1
     environment:
@@ -27,6 +29,8 @@ services:
       - ./keycloak/realm-export.json:/opt/keycloak/data/import/realm-export.json
     ports:
       - "8080:8080"
+    networks:
+      - crm
     depends_on:
       - keycloak_db
   frontend:
@@ -40,3 +44,54 @@ services:
       REACT_APP_KEYCLOAK_URL: http://localhost:8080
       REACT_APP_KEYCLOAK_REALM: reports-realm
       REACT_APP_KEYCLOAK_CLIENT_ID: reports-frontend
+  crm-db:
+    image: postgres:16
+    container_name: crm-db
+    depends_on:
+      - keycloak_db
+    environment:
+      POSTGRES_USER: myuser
+      POSTGRES_PASSWORD: mypassword
+      POSTGRES_DB: mydb
+    ports:
+      - "5434:5432"
+    networks:
+      - crm
+    volumes:
+      - ./crm/init.sql:/docker-entrypoint-initdb.d/postgres-init.sql
+  reports-db:
+    image: clickhouse/clickhouse-server:25.3-alpine
+    container_name:  reports-db
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    networks:
+      - crm
+    volumes:
+      - ./reports/init.sql:/docker-entrypoint-initdb.d/ch-init.sql
+    environment:
+      CLICKHOUSE_DB: analytic
+      CLICKHOUSE_USER: analytic_user
+      CLICKHOUSE_PASSWORD: analytic_password
+  backend:
+    container_name:  backend
+    networks:
+      - crm
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    depends_on:
+      - keycloak
+      - reports-db
+    ports:
+      - "8000:8000"
+    restart: always
+
+volumes:
+  crm_db_data:
+  report_db_data:
+
+networks:
+  crm:
+    name: crm
+    driver: bridge

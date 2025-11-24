@@ -5,6 +5,7 @@ const ReportPage: React.FC = () => {
   const { keycloak, initialized } = useKeycloak();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [report, setReport] = useState<any | null>(null);
 
   const downloadReport = async () => {
     if (!keycloak?.token) {
@@ -22,7 +23,8 @@ const ReportPage: React.FC = () => {
         }
       });
 
-      
+      const data = await response.json();
+      setReport(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'An error occurred');
     } finally {
@@ -66,6 +68,9 @@ const ReportPage: React.FC = () => {
           <div className="mt-4 p-4 bg-red-100 text-red-700 rounded">
             {error}
           </div>
+        )}
+        {report && (
+            <pre className="mt-4 p-4 bg-gray-100 text-gray-800 rounded text-sm overflow-auto max-w-xl max-h-96">{JSON.stringify(report, null, 2)}</pre>
         )}
       </div>
     </div>
