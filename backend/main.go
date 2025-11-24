@@ -8,7 +8,6 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/MicahParks/keyfunc/v3"
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/pkg/errors"
 	"github.com/shopspring/decimal"
 	"log"
 	"net/http"
@@ -52,9 +51,9 @@ type Report struct {
 	Username           string          `json:"username"`
 }
 
-func getReports(conn driver.Conn) ([]Report, error) {
+func getReports(conn driver.Conn, username string) ([]Report, error) {
 	ctx := context.Background()
-	rows, err := conn.Query(ctx, "SELECT temperature_celsius, battery_percent, prosthesis_name, prosthesis_type, prosthesis_id, username from reports")
+	rows, err := conn.Query(ctx, `SELECT temperature_celsius, battery_percent, prosthesis_name, prosthesis_type, prosthesis_id, username from reports where username ILIKE ?`, username)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -72,70 +71,81 @@ func getReports(conn driver.Conn) ([]Report, error) {
 	return reports, nil
 }
 
+func Middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Access-Control-Allow-Origin", "*")
+		w.Header().Add("Access-Control-Allow-Methods", "DELETE, POST, GET, OPTIONS")
+		w.Header().Add("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With")
+		if r.Method == "OPTIONS" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		auth := r.Header.Get("Authorization")
+		if auth == "" || !strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+			http.Error(w, "invalid token", http.StatusUnauthorized)
+			return
+		}
+
+		tokenStr := strings.TrimPrefix(auth, "Bearer ")
+		token, err := jwt.Parse(tokenStr, jwks.Keyfunc)
+		if err != nil {
+			http.Error(w, "invalid token parse", http.StatusUnauthorized)
+			return
+		}
+
+		claims, ok := token.Claims.(jwt.MapClaims)
+		if !ok {
+			http.Error(w, "invalid token claims", http.StatusUnauthorized)
+			return
+		}
+
+		username := claims["given_name"]
+		if username == nil || username == "" {
+			http.Error(w, "invalid token empty username", http.StatusUnauthorized)
+			return
+		}
+
+		r = r.WithContext(context.WithValue(r.Context(), userNameKey, username))
+		next.ServeHTTP(w, r)
+	})
+}
+
 func handler(w http.ResponseWriter, r *http.Request) {
-	w.Header().Add("Access-Control-Allow-Origin", "*")
-	w.Header().Add("Access-Control-Allow-Methods", "DELETE, POST, GET, OPTIONS")
-	w.Header().Add("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With")
-	//w.WriteHeader(http.StatusOK)
-	reports, err := getReports(clickHConnect)
+	username, ok := r.Context().Value(userNameKey).(string)
+	if !ok {
+		http.Error(w, "invalid token", http.StatusUnauthorized)
+		return
+	}
+
+	reports, err := getReports(clickHConnect, username)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
+	w.Header().Add("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(reports); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-
-	auth := r.Header.Get("Authorization")
-	if auth == "" || !strings.HasPrefix(strings.ToLower(auth), "bearer ") {
-		http.Error(w, "ddd", http.StatusInternalServerError)
-		return
-	}
-
-	token := strings.TrimPrefix(auth, "Bearer ")
-	fmt.Println(VerifyJWTAndRequireRole(token, ""))
-
-	fmt.Println("Handling request for reports")
 }
+
+var jwks keyfunc.Keyfunc
+
+const userNameKey = "username"
 
 func main() {
-	http.HandleFunc("/reports", handler)
-
-	log.Fatal(http.ListenAndServe(":8000", nil))
-}
-
-func VerifyJWTAndRequireRole(tokenStr string, requiredRole string) (jwt.MapClaims, error) {
 	realmURLRes := fmt.Sprintf("%s/realms/%s", "http://keycloak:8080", "reports-realm")
 	jwksURL := fmt.Sprintf("%s/protocol/openid-connect/certs", realmURLRes)
 
-	jwks, err := keyfunc.NewDefault([]string{jwksURL})
+	var err error
+	jwks, err = keyfunc.NewDefault([]string{jwksURL})
 	if err != nil {
 		log.Fatalf("Failed to create JWK Set from resource at the given URL.\nError: %s", err)
 	}
 
-	token, err := jwt.Parse(tokenStr, jwks.Keyfunc)
-	if err != nil {
-		return nil, err
-	}
+	http.Handle("/reports", Middleware(http.HandlerFunc(handler)))
 
-	claims, ok := token.Claims.(jwt.MapClaims)
-	if !ok {
-		return nil, errors.New("Invalid token")
-	}
-
-	// Check roles in realm_access
-	if realmAccess, ok := claims["realm_access"].(map[string]interface{}); ok {
-		if roles, ok := realmAccess["roles"].([]interface{}); ok {
-			for _, r := range roles {
-				if r.(string) == requiredRole {
-					return claims, nil
-				}
-			}
-		}
-	}
-
-	return nil, nil
+	log.Fatal(http.ListenAndServe(":8000", nil))
 }

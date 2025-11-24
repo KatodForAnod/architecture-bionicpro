@@ -4,7 +4,7 @@ CREATE TABLE  users (
 									 created_at TIMESTAMP DEFAULT NOW()
 	);
 
-INSERT INTO users (id, username) VALUES (1,'alex'), (2,'helga'), (3,'sugar');
+INSERT INTO users (id, username) VALUES (1,'admin'), (2,'helga'), (3,'sugar');
 
 CREATE TABLE  prosthesis (
 									 id INT PRIMARY KEY,
